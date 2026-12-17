@@ -1,36 +1,32 @@
-import { useState } from "react"
 import { useProject } from "../../state/ProjectContext"
 import { useSession } from "../../state/SessionContext"
-import { getLanguage, setLanguage, t, type Language } from "../../lib/i18n"
+import { t, type Language } from "../../lib/i18n"
 import type { SetSettingsFormData, SettingsFormData } from "./types"
 
 interface GeneralTabProps {
   formData: SettingsFormData
   setFormData: SetSettingsFormData
+  language: Language
+  onLanguageChange: (language: Language) => void
 }
 
-export function GeneralTab({ formData, setFormData }: GeneralTabProps) {
+export function GeneralTab({ formData, setFormData, language, onLanguageChange }: GeneralTabProps) {
   const { worktree } = useProject()
   const { notifyOnComplete, setNotifyOnComplete } = useSession()
-  const [language, setLanguageState] = useState<Language>(getLanguage())
   return (
     <div className="space-y-4">
       <div>
         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t("界面语言")}</label>
         <select
           value={language}
-          onChange={(e) => {
-            const next = e.target.value as Language
-            setLanguage(next)
-            setLanguageState(next)
-          }}
+          onChange={(e) => onLanguageChange(e.target.value as Language)}
           className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
         >
           <option value="zh">中文</option>
           <option value="en">English</option>
         </select>
         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {t("选择界面语言，立即生效（不写入 opencode 配置）")}
+          {t("选择界面语言，保存后生效（不写入 opencode 配置）")}
         </p>
       </div>
 

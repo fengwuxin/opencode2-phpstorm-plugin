@@ -10,6 +10,7 @@ type Message = {
 
 export type IdeBridgeSettings = {
   theme?: "light" | "dark"
+  language?: "zh" | "en"
   [key: string]: unknown
 }
 

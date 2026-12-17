@@ -564,6 +564,15 @@ object IdeBridge {
             }
         }
 
+        if (normalized.has("language")) {
+            val language = normalized.get("language")
+            val valid = language != null && language.isJsonPrimitive && language.asJsonPrimitive.isString &&
+                (language.asString == "zh" || language.asString == "en")
+            if (!valid) {
+                normalized.remove("language")
+            }
+        }
+
         return normalized
     }
 

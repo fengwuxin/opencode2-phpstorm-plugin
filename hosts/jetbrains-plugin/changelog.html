@@ -1,5 +1,15 @@
 <h2>OpenCode GUI Only 更新日志</h2>
 
+<h3>26.12.1703</h3>
+<ul>
+  <li>设置面板中的界面语言改为点击「保存修改」后才生效并持久化，取消或直接关闭不再立即切换语言；仅修改语言也会触发未保存提示</li>
+</ul>
+
+<h3>26.12.1702</h3>
+<ul>
+  <li>修复界面语言切换为 English 后重启 IDE 又变回中文的问题：语言设置改为通过 IDE bridge 持久化到 <code>~/.local/state/opencode/settings.json</code>，与主题设置一致，不再受 web UI 随机端口导致 localStorage 失效影响</li>
+</ul>
+
 <h3>26.12.1701</h3>
 <ul>
   <li>新增 token 生成速率展示：每轮对话结束后显示 tok/s（与官方 TUI 同口径），悬停消息统计与顶部用量详情补充输出速度、首字延迟、生成耗时及会话平均速度</li>

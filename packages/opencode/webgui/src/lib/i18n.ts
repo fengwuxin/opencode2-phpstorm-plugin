@@ -1,3 +1,5 @@
+import { ideBridge, type IdeBridgeSettings } from "./ideBridge"
+
 /**
  * Minimal runtime i18n: Chinese strings are the source text and English is looked
  * up from the dictionary below. Missing entries fall back to the Chinese source.
@@ -332,24 +334,30 @@ const EN: Record<string, string> = {
   "（未设置）": "(Not set)",
   "内置": "built-in",
   "界面语言": "Language",
-  "选择界面语言，立即生效（不写入 opencode 配置）": "Choose the UI language. Applies immediately (not stored in the opencode config).",
+  "选择界面语言，保存后生效（不写入 opencode 配置）": "Choose the UI language. Takes effect after saving (not stored in the opencode config).",
   "随时按": "just press",
   "可以打开这个帮助对话框。": "to open this help dialog anytime.",
   "确定删除选中的": "Delete the selected",
   "个会话？此操作不可撤销。": "sessions? This action cannot be undone.",
 }
 
+function parseLanguage(value: unknown): Language | null {
+  return value === "zh" || value === "en" ? value : null
+}
+
 let current: Language = (() => {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (stored === "en" || stored === "zh") return stored
+    const stored = parseLanguage(localStorage.getItem(STORAGE_KEY))
+    if (stored) return stored
   } catch {}
   return "zh"
 })()
 
 export function getLanguage(): Language {
   return current
-}export function setLanguage(language: Language) {
+}
+
+function applyLanguage(language: Language) {
   if (language === current) return
   current = language
   try {
@@ -358,6 +366,22 @@ export function getLanguage(): Language {
   try {
     window.dispatchEvent(new CustomEvent("opencode:language", { detail: { language } }))
   } catch {}
+}
+
+export function setLanguage(language: Language) {
+  if (language === current) return
+  applyLanguage(language)
+  // localStorage is scoped to the web UI's origin, which changes on every IDE restart
+  // (ephemeral static server port). Persist through the IDE bridge so the choice survives.
+  if (ideBridge.isInstalled()) {
+    void ideBridge.updateSettings({ language })
+  }
+}
+
+export function hydrateLanguageFromSettings(settings: IdeBridgeSettings | null | undefined) {
+  const language = parseLanguage(settings?.language)
+  if (!language) return
+  applyLanguage(language)
 }
 
 /**

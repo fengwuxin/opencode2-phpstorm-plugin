@@ -5,6 +5,7 @@ export function useUnsavedChanges(
   formData: SettingsFormData,
   originalFormData: SettingsFormData,
   apiKeys: Record<string, string>,
+  extraChanged = false,
 ) {
   const [showCloseConfirm, setShowCloseConfirm] = useState(false)
 
@@ -15,8 +16,8 @@ export function useUnsavedChanges(
     // Check if any API keys were entered
     const apiKeysEntered = Object.values(apiKeys).some((key) => key.trim() !== "")
 
-    return formChanged || apiKeysEntered
-  }, [formData, originalFormData, apiKeys])
+    return formChanged || apiKeysEntered || extraChanged
+  }, [formData, originalFormData, apiKeys, extraChanged])
 
   return {
     hasUnsavedChanges,

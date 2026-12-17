@@ -118,6 +118,9 @@ vi.mock("./lib/ideBridge", () => ({
   ideBridge: {
     on: vi.fn(),
     off: vi.fn(),
+    isInstalled: vi.fn(() => false),
+    getSettings: vi.fn(async () => null),
+    updateSettings: vi.fn(async () => null),
   },
 }))
 

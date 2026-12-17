@@ -1,4 +1,4 @@
-import { t } from "./lib/i18n"
+import { hydrateLanguageFromSettings, t } from "./lib/i18n"
 import { useCallback, useEffect, useState, useRef } from "react"
 import { useEventStream, useEventHandler, eventEmitter, type ServerEvent, type ConnectionState } from "./lib/api/events"
 import { useSessionEvents } from "./lib/api/useSessionEvents"
@@ -14,7 +14,7 @@ import { OfflineBanner } from "./components/OfflineBanner"
 import { CommandPalette } from "./components/CommandPalette"
 import { KeyboardShortcutsHelp } from "./components/KeyboardShortcutsHelp"
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts"
-import { ideBridge } from "./lib/ideBridge"
+import { ideBridge, type IdeBridgeSettings } from "./lib/ideBridge"
 import { extractPathsFromDrop } from "./lib/dnd"
 import { initKeyboardHandler, destroyKeyboardHandler } from "./lib/keyboardHandler"
 import { uiBridgeSubscribe, uiBridgeUpdate, type UiBridgeState } from "./state/uiBridgeState"
@@ -380,6 +380,20 @@ function App() {
     const listener = () => setLanguageVersion((version) => version + 1)
     window.addEventListener("opencode:language", listener)
     return () => window.removeEventListener("opencode:language", listener)
+  }, [])
+
+  // Restore the persisted UI language from the IDE bridge settings (localStorage is
+  // lost when the static server restarts on a different port).
+  useEffect(() => {
+    if (!ideBridge.isInstalled()) return
+    const apply = (settings: IdeBridgeSettings | null | undefined) => hydrateLanguageFromSettings(settings)
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ settings?: IdeBridgeSettings | null }>).detail
+      apply(detail?.settings)
+    }
+    window.addEventListener("opencode:ui-bridge-settings", handler)
+    void ideBridge.getSettings().then(apply)
+    return () => window.removeEventListener("opencode:ui-bridge-settings", handler)
   }, [])
 
   return (

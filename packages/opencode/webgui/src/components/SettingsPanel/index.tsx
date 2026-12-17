@@ -1,4 +1,4 @@
-import { t } from "../../lib/i18n"
+import { getLanguage, setLanguage, t, type Language } from "../../lib/i18n"
 import { useEffect, useState } from "react"
 import { sdk } from "../../lib/api/sdkClient"
 import { ConfirmModal } from "../ConfirmModal"
@@ -41,8 +41,18 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [language, setLanguageDraft] = useState<Language>(getLanguage())
+  const [originalLanguage, setOriginalLanguage] = useState<Language>(getLanguage())
   const { markProvidersDirty } = useProviders()
   const customApi = useCustomApi()
+
+  // Reset the language draft whenever the panel opens so cancelled edits are discarded.
+  useEffect(() => {
+    if (!isOpen) return
+    const currentLanguage = getLanguage()
+    setLanguageDraft(currentLanguage)
+    setOriginalLanguage(currentLanguage)
+  }, [isOpen])
 
   const {
     formData,
@@ -65,6 +75,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     formData,
     originalFormData,
     apiKeys,
+    language !== originalLanguage,
   )
 
   // Close handler with unsaved changes check
@@ -140,6 +151,13 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
         setApiKeys({})
       }
 
+      // The UI language only applies after an explicit save, matching the footer's
+      // Save Changes / Cancel semantics.
+      if (language !== originalLanguage) {
+        setLanguage(language)
+        setOriginalLanguage(language)
+      }
+
       setSuccessMessage(t("设置已保存"))
       markProvidersDirty()
       setTimeout(() => {
@@ -181,7 +199,14 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
               </div>
             ) : (
               <>
-                {activeTab === "general" && <GeneralTab formData={formData} setFormData={setFormData} />}
+                {activeTab === "general" && (
+                  <GeneralTab
+                    formData={formData}
+                    setFormData={setFormData}
+                    language={language}
+                    onLanguageChange={setLanguageDraft}
+                  />
+                )}
 
                 {customApi && activeTab === "api-keys" && (
                   <ApiKeysTab

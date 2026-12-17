@@ -39,6 +39,7 @@ interface Message {
 
 type BridgeSettings = {
   theme?: "light" | "dark"
+  language?: "zh" | "en"
   [key: string]: unknown
 }
 
@@ -410,6 +411,9 @@ class IdeBridgeServer {
     const next = { ...(input as Record<string, unknown>) } as BridgeSettings
     if (next.theme !== undefined && next.theme !== "light" && next.theme !== "dark") {
       delete next.theme
+    }
+    if (next.language !== undefined && next.language !== "zh" && next.language !== "en") {
+      delete next.language
     }
     return next
   }
