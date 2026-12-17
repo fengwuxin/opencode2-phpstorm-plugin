@@ -26,8 +26,11 @@ import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 
 data class Session(
@@ -46,6 +49,9 @@ object IdeBridge {
 
     /** Notification group declared in plugin.xml (see META-INF/plugin.xml). */
     private const val NOTIFICATION_GROUP = "paviko.opencode.notifications"
+
+    /** Maximum number of queued SSE writes; protects against a permanently stalled client. */
+    private const val SSE_QUEUE_LIMIT = 1024
     
     private var server: HttpServer? = null
     private var port: Int = 0
@@ -53,6 +59,14 @@ object IdeBridge {
     private val projectToSession = ConcurrentHashMap<Project, String>()
     @Volatile private var executor = Executors.newCachedThreadPool()
     private var keepaliveTimer: java.util.Timer? = null
+
+    /**
+     * SSE writes must never run on the caller's thread. `IdeBridge.send` is called from
+     * EDT (path insertion actions) and a slow/half-closed CEF client could otherwise block
+     * the UI while `OutputStream.flush()` waits for a dead socket.
+     */
+    @Volatile private var sseExecutor = newSseExecutor()
+    private val sseQueueSize = AtomicInteger()
 
     private val minVersion: String by lazy {
         try {
@@ -62,13 +76,20 @@ object IdeBridge {
         } catch (_: Throwable) { "1.1.1" }
     }
 
+    private fun newSseExecutor(): ExecutorService =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "IdeBridge-SSE").apply { isDaemon = true }
+        }
+
     @Synchronized
     fun start() {
         if (server != null) return
 
-        // If stop() was called previously, executor may be shutdown.
+        // If stop() was called previously, executors may be shutdown.
         if (executor.isShutdown) executor = Executors.newCachedThreadPool()
-        
+        if (sseExecutor.isShutdown) sseExecutor = newSseExecutor()
+        sseQueueSize.set(0)
+
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = this@IdeBridge.executor
             createContext("/idebridge") { exchange -> handleRequest(exchange) }
@@ -84,9 +105,20 @@ object IdeBridge {
         keepaliveTimer = null
         server?.stop(0)
         server = null
+
+        // Close open SSE streams before dropping the sessions, otherwise CEF keeps the
+        // connection in a reconnect loop against a bridge that no longer knows the session.
+        sessions.values.forEach { session ->
+            val clients = synchronized(session.sseClients) {
+                session.sseClients.toList().also { session.sseClients.clear() }
+            }
+            clients.forEach { try { it.close() } catch (_: Throwable) {} }
+        }
         sessions.clear()
         projectToSession.clear()
         try { executor.shutdownNow() } catch (_: Throwable) {}
+        try { sseExecutor.shutdownNow() } catch (_: Throwable) {}
+        sseQueueSize.set(0)
     }
 
     fun createSession(project: Project, guiOnly: Boolean = false): SessionInfo {
@@ -120,11 +152,10 @@ object IdeBridge {
     fun removeSession(sessionId: String) {
         sessions.remove(sessionId)?.let { session ->
             projectToSession.remove(session.project)
-            synchronized(session.sseClients) {
-                session.sseClients.forEach { 
-                    try { it.close() } catch (_: Throwable) {}
-                }
+            val clients = synchronized(session.sseClients) {
+                session.sseClients.toList().also { session.sseClients.clear() }
             }
+            clients.forEach { try { it.close() } catch (_: Throwable) {} }
         }
     }
 
@@ -135,7 +166,7 @@ object IdeBridge {
             add("payload", gson.toJsonTree(payload))
             addProperty("timestamp", System.currentTimeMillis())
         }
-        broadcastSSE(session, gson.toJson(msg))
+        enqueueSse { broadcastSSE(session, gson.toJson(msg)) }
     }
 
     /**
@@ -159,22 +190,59 @@ object IdeBridge {
     
     private fun sendKeepaliveToAll() {
         sessions.values.forEach { session ->
-            synchronized(session.sseClients) {
-                val toRemove = mutableListOf<HttpExchange>()
-                session.sseClients.forEach { client ->
-                    try {
-                        val writer = OutputStreamWriter(client.responseBody)
-                        writer.write(": ping\n\n")
-                        writer.flush()
-                    } catch (e: Exception) {
-                        toRemove.add(client)
-                    }
-                }
-                toRemove.forEach {
-                    session.sseClients.remove(it)
-                    try { it.close() } catch (_: Throwable) {}
+            enqueueSse { writeToClients(session, ": ping\n\n") }
+        }
+    }
+
+    /**
+     * Queues an SSE write without blocking the caller. The executor is single-threaded so
+     * events keep their order. The queue is bounded: a dead client must not grow memory
+     * forever, and the UI state is refreshed by the periodic open-files update anyway.
+     */
+    private fun enqueueSse(task: () -> Unit) {
+        if (sseQueueSize.get() >= SSE_QUEUE_LIMIT) {
+            LOG.debug("SSE queue is full, dropping event")
+            return
+        }
+        sseQueueSize.incrementAndGet()
+        try {
+            sseExecutor.execute {
+                try {
+                    task()
+                } catch (e: Throwable) {
+                    LOG.debug("SSE write failed", e)
+                } finally {
+                    sseQueueSize.updateAndGet { if (it > 0) it - 1 else 0 }
                 }
             }
+        } catch (e: RejectedExecutionException) {
+            sseQueueSize.updateAndGet { if (it > 0) it - 1 else 0 }
+            LOG.debug("SSE executor is shut down, dropping event", e)
+        }
+    }
+
+    /**
+     * Writes one chunk to every client of the session. The client set is only locked while
+     * taking a snapshot; the blocking socket writes happen outside the lock, so a stalled
+     * client cannot block EDT callers waiting on the same lock.
+     */
+    private fun writeToClients(session: Session, text: String) {
+        val clients = synchronized(session.sseClients) { session.sseClients.toList() }
+        if (clients.isEmpty()) return
+
+        val dead = mutableListOf<HttpExchange>()
+        for (client in clients) {
+            try {
+                val writer = OutputStreamWriter(client.responseBody)
+                writer.write(text)
+                writer.flush()
+            } catch (e: Exception) {
+                dead.add(client)
+            }
+        }
+        if (dead.isNotEmpty()) {
+            synchronized(session.sseClients) { session.sseClients.removeAll(dead.toSet()) }
+            dead.forEach { try { it.close() } catch (_: Throwable) {} }
         }
     }
 
@@ -216,7 +284,15 @@ object IdeBridge {
         val queryParams = parseQuery(exchange.requestURI.rawQuery ?: "")
         val token = queryParams["token"]
 
-        if (session == null || session.token != token) {
+        if (session == null) {
+            // 204 tells EventSource to stop reconnecting. A disposed webview whose session
+            // has already been removed would otherwise retry every 30 seconds forever.
+            LOG.debug("IdeBridge session is gone: sessionId=$sessionId action=$action")
+            exchange.sendResponseHeaders(204, -1)
+            exchange.close()
+            return
+        }
+        if (session.token != token) {
             LOG.warn("IdeBridge unauthorized: sessionId=$sessionId action=$action")
             exchange.sendResponseHeaders(401, -1)
             exchange.close()
@@ -627,7 +703,7 @@ object IdeBridge {
             add("payload", gson.toJsonTree(payload))
             addProperty("timestamp", System.currentTimeMillis())
         }
-        broadcastSSE(session, gson.toJson(msg))
+        enqueueSse { broadcastSSE(session, gson.toJson(msg)) }
     }
 
     private fun replyOk(session: Session, id: String?) {
@@ -637,7 +713,7 @@ object IdeBridge {
             addProperty("ok", true)
             addProperty("timestamp", System.currentTimeMillis())
         }
-        broadcastSSE(session, gson.toJson(msg))
+        enqueueSse { broadcastSSE(session, gson.toJson(msg)) }
     }
 
     private fun replyError(session: Session, id: String?, error: String) {
@@ -648,26 +724,11 @@ object IdeBridge {
             addProperty("error", error)
             addProperty("timestamp", System.currentTimeMillis())
         }
-        broadcastSSE(session, gson.toJson(msg))
+        enqueueSse { broadcastSSE(session, gson.toJson(msg)) }
     }
 
     private fun broadcastSSE(session: Session, json: String) {
-        synchronized(session.sseClients) {
-            val toRemove = mutableListOf<HttpExchange>()
-            session.sseClients.forEach { client ->
-                try {
-                    val writer = OutputStreamWriter(client.responseBody)
-                    writer.write("event: message\ndata: $json\n\n")
-                    writer.flush()
-                } catch (e: Exception) {
-                    toRemove.add(client)
-                }
-            }
-            toRemove.forEach { 
-                session.sseClients.remove(it)
-                try { it.close() } catch (_: Throwable) {}
-            }
-        }
+        writeToClients(session, "event: message\ndata: $json\n\n")
     }
 
     private fun openFile(project: Project, rawPath: String, startLine: Int, endLine: Int) {
@@ -681,8 +742,13 @@ object IdeBridge {
                         try {
                             val desc = OpenFileDescriptor(project, vf, startLine, 0)
                             try { desc.isUseCurrentWindow = true } catch (_: Throwable) {}
-                            val ed = try { fm.openTextEditor(desc, true) } catch (_: Throwable) { null }
-                            if (ed == null) fm.openFile(vf, true) else try {
+                            val ed = try {
+                                fm.openEditor(desc, true)
+                                    .filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>()
+                                    .firstOrNull()
+                                    ?.editor
+                            } catch (_: Throwable) { null }
+                            if (ed == null) fm.openFile(vf, true, true) else try {
                                 val doc = ed.document
                                 val lineCount = doc.lineCount
                                 val clampedStart = startLine.coerceIn(0, (lineCount - 1).coerceAtLeast(0))
@@ -703,10 +769,10 @@ object IdeBridge {
                                 ed.scrollingModel.scrollToCaret(ScrollType.CENTER)
                             } catch (_: Throwable) {}
                         } catch (_: Throwable) {
-                            fm.openFile(vf, true)
+                            fm.openFile(vf, true, true)
                         }
                     } else {
-                        fm.openFile(vf, true)
+                        fm.openFile(vf, true, true)
                     }
                 }
             }

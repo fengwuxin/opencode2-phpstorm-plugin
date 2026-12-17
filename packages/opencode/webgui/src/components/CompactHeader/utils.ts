@@ -1,5 +1,5 @@
 // Re-export formatting utilities from central location
-export { formatK, formatKM, formatCost, formatTimestamp } from "../../utils/formatting"
+export { formatK, formatKM, formatCost, formatSpeed, formatTimestamp } from "../../utils/formatting"
 
 export const CONNECTION_COLORS: Record<string, string> = {
   connecting: "bg-yellow-500",

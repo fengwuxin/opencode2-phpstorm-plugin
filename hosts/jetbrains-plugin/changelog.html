@@ -1,5 +1,15 @@
 <h2>OpenCode GUI Only 更新日志</h2>
 
+<h3>26.12.1701</h3>
+<ul>
+  <li>新增 token 生成速率展示：每轮对话结束后显示 tok/s（与官方 TUI 同口径），悬停消息统计与顶部用量详情补充输出速度、首字延迟、生成耗时及会话平均速度</li>
+  <li>修复关闭/重开工具窗口或项目后旧 JCEF 浏览器没有释放、持续重连已删除 session 的问题（会持续累积渲染进程并拖慢 IDE）</li>
+  <li>SSE 推送改为异步队列且不再持锁写网络，避免慢客户端阻塞 EDT；过期 session 返回 204 停止重连</li>
+  <li>后端启动流程补充工具窗口复用/项目销毁保护；打开内置聊天界面的解压改到后台线程并缓存，不再每次重开都重写文件</li>
+  <li>修复消息耗时显示：为文本/思考分片补齐开始时间，未开始的分片不再计算耗时</li>
+  <li>清理市场兼容性校验中的 scheduled-for-removal API 与部分 deprecated API 用法</li>
+</ul>
+
 <h3>26.10.1204</h3>
 <ul>
   <li>会话结束改为真正的 macOS 系统通知（通过 <code>osascript display notification</code>，直接进通知中心），不再只是 IDE 右下角的 balloon；IDE 窗口聚焦时也能弹</li>

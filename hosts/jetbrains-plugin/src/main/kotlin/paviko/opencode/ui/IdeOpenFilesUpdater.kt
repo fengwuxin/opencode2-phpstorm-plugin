@@ -38,7 +38,11 @@ class IdeOpenFilesUpdater(private val project: Project, private val browser: JBC
                     }
 
                     try {
-                        latch.await()
+                        // Never wait forever for EDT: a stalled UI must not pile up one
+                        // queued app-executor task every few seconds.
+                        if (!latch.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                            return@execute
+                        }
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return@execute

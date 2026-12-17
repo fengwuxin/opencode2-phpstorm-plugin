@@ -11,6 +11,7 @@ import { RevertSummary } from "./RevertSummary"
 import { QuestionPart } from "./Parts/QuestionPart"
 import { useMessageScroll } from "./hooks/useMessageScroll"
 import { useMessageActions } from "./hooks/useMessageActions"
+import { computeTurnSpeedStats } from "../../utils/tokenSpeed"
 
 interface MessageListProps {
   sessionID?: string | null
@@ -81,6 +82,9 @@ export function MessageList({ sessionID, onUndoToInput }: MessageListProps) {
   })()
 
   const lastMessageID = visibleMessages.at(-1)?.info.id
+  const turnSpeedByMessageID = new Map(
+    computeTurnSpeedStats(visibleMessages).map((stats) => [stats.lastAssistantMessageID, stats]),
+  )
 
   // Build rows with optional inline reverted summary block
   const rows: React.ReactNode[] = []
@@ -109,6 +113,7 @@ export function MessageList({ sessionID, onUndoToInput }: MessageListProps) {
           revertBusy={isRevertBusy}
           sessionID={sessionID || undefined}
           isLast={message.info.id === lastMessageID}
+          turnStats={turnSpeedByMessageID.get(message.info.id)}
         />,
       )
     }
@@ -138,6 +143,7 @@ export function MessageList({ sessionID, onUndoToInput }: MessageListProps) {
           revertBusy={isRevertBusy}
           sessionID={sessionID || undefined}
           isLast={message.info.id === lastMessageID}
+          turnStats={turnSpeedByMessageID.get(message.info.id)}
         />,
       )
     }

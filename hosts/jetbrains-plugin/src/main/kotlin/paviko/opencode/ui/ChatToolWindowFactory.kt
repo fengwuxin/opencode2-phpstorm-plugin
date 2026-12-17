@@ -1,6 +1,7 @@
 package paviko.opencode.ui
 
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.diagnostic.Logger
 
 import com.intellij.openapi.project.DumbAware
@@ -65,6 +66,13 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
         // vertical=true => top/bottom split; top takes 100% initially (logs collapsed)
         val mainPanel = JPanel(BorderLayout())
         val content = toolWindow.contentManager.factory.createContent(mainPanel, "", false)
+        // Everything created below (backend process, JCEF browser, bridge session and the
+        // static web UI server) belongs to this content, not to the whole tool window or
+        // project. Without this the old JCEF browser survives after the tab is closed and
+        // keeps reconnecting its SSE stream forever, which leaks a renderer per reopen.
+        val contentDisposable = Disposer.newDisposable("OpenCodeToolWindowContent")
+        val contentDisposed = AtomicBoolean(false)
+        content.setDisposer(contentDisposable)
         toolWindow.contentManager.addContent(content)
 
         if (!JBCefApp.isSupported()) {
@@ -99,6 +107,7 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
         mainPanel.add(hideableLogs, BorderLayout.SOUTH)
 
         val procRef = AtomicReference<paviko.opencode.backendprocess.BackendProcess?>(null)
+        val procLock = Any()
         val connected = AtomicBoolean(false)
         val logLock = Any()
         val logBuffer = StringBuilder()
@@ -150,10 +159,14 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
             try { procRef.get()?.inputStream?.close() } catch (_: Throwable) {}
         }, timeoutMs, TimeUnit.MILLISECONDS)
 
-        Disposer.register(toolWindow.disposable) {
+        Disposer.register(contentDisposable) {
+            contentDisposed.set(true)
+            logger.info("OpenCode tool window content disposed, cleaning up backend and browser")
             timeoutFuture.cancel(false)
-            try { procRef.get()?.destroy() } catch (_: Throwable) {}
-            try { procRef.get()?.inputStream?.close() } catch (_: Throwable) {}
+            synchronized(procLock) {
+                try { procRef.get()?.destroy() } catch (_: Throwable) {}
+                try { procRef.get()?.inputStream?.close() } catch (_: Throwable) {}
+            }
         }
 
         AppExecutorUtil.getAppExecutorService().execute {
@@ -167,7 +180,17 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
                 timeoutFuture.cancel(false)
                 return@execute
             }
-            procRef.set(launch.process)
+            synchronized(procLock) {
+                // The tab can be closed while the backend is still starting up. In that
+                // case the disposition callback already ran with an empty procRef, so the
+                // freshly created process has to be destroyed here instead of leaking it.
+                if (contentDisposed.get()) {
+                    timeoutFuture.cancel(false)
+                    try { launch.process.destroy() } catch (_: Throwable) {}
+                    return@execute
+                }
+                procRef.set(launch.process)
+            }
 
             val reader = BufferedReader(InputStreamReader(launch.process.inputStream, StandardCharsets.UTF_8))
             val logThread = Thread {
@@ -198,8 +221,35 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
                             timeoutFuture.cancel(false)
                             logger.info("opencode v$version backend detected at $url")
 
+                            // Extract the bundled web UI on the reader thread. Doing this on
+                            // the EDT blocks the UI while hundreds of files are written.
+                            val bundledWebgui = hasBundledWebgui()
+                            val webguiDir = if (!bundledWebgui) null else try {
+                                extractWebguiResources()
+                            } catch (e: Exception) {
+                                logger.error("Failed to extract bundled webgui resources", e)
+                                null
+                            }
+
                             SwingUtilities.invokeLater {
-                                showBrowser(project, toolWindow, mainPanel, hideableLogs, url, password)
+                                if (bundledWebgui && webguiDir == null) {
+                                    showError(
+                                        mainPanel,
+                                        hideableLogs,
+                                        "解压内置聊天界面失败。<br/>详情请查看日志。"
+                                    )
+                                } else {
+                                    showBrowser(
+                                        project,
+                                        mainPanel,
+                                        hideableLogs,
+                                        url,
+                                        password,
+                                        webguiDir,
+                                        contentDisposable,
+                                        contentDisposed
+                                    )
+                                }
                             }
                         } catch (e: Exception) {
                             logger.warn("Failed to connect to opencode backend at $url", e)
@@ -236,18 +286,24 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
      */
     private fun showBrowser(
         project: Project,
-        toolWindow: ToolWindow,
         mainPanel: JPanel,
         hideableLogs: JComponent,
         serverUrl: String,
-        password: String
+        password: String,
+        webguiDir: String?,
+        contentDisposable: Disposable,
+        contentDisposed: AtomicBoolean
     ) {
+        if (contentDisposed.get()) return
         try {
             val uri = URI(serverUrl)
             val client = JBCefApp.getInstance().createClient()
             val browser = JBCefBrowser.createBuilder()
                 .setClient(client)
                 .build()
+            // JBCefBrowser owns a native CEF browser/renderer process. Registering it on the
+            // content disposer guarantees it is shut down when the tab or project is closed.
+            Disposer.register(contentDisposable, browser)
 
             // Off-screen rendering (IDE registry `ide.browser.jcef.osr.enabled`) is a known
             // source of IME problems in the embedded browser, so keep it visible in the log.
@@ -272,7 +328,7 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
             mainPanel.revalidate()
             mainPanel.repaint()
 
-            browser.loadURL(buildUiUrl(project, toolWindow, browser, serverUrl, password))
+            browser.loadURL(buildUiUrl(project, browser, serverUrl, password, webguiDir, contentDisposable))
         } catch (e: Exception) {
             logger.error("Failed to create browser component", e)
             showError(mainPanel, hideableLogs, "创建浏览器组件失败：<br/>${e.message}")
@@ -285,22 +341,27 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
      */
     private fun buildUiUrl(
         project: Project,
-        toolWindow: ToolWindow,
         browser: JBCefBrowser,
         serverUrl: String,
-        password: String
+        password: String,
+        webguiDir: String?,
+        contentDisposable: Disposable
     ): String {
-        if (javaClass.classLoader.getResource("webgui-app/index.html") == null) {
+        if (webguiDir == null) {
             return withCacheBuster("$serverUrl/", pluginVersion())
         }
 
-        val webguiDir = extractWebguiResources()
         val authToken = Base64.getEncoder()
             .encodeToString("${BackendLauncher.PASSWORD_USER}:$password".toByteArray(StandardCharsets.UTF_8))
         val staticBase = WebguiStaticServer.start(webguiDir, serverUrl, authToken)
-        val session = IdeBridge.createSession(project)
+        val session = try {
+            IdeBridge.createSession(project)
+        } catch (e: Exception) {
+            try { WebguiStaticServer.stop(staticBase) } catch (_: Throwable) {}
+            throw e
+        }
 
-        Disposer.register(toolWindow.disposable) {
+        Disposer.register(contentDisposable) {
             IdeBridge.removeSession(session.sessionId)
             try { WebguiStaticServer.stop(staticBase) } catch (_: Throwable) {}
         }
@@ -324,64 +385,90 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
         }
     }
 
+    private fun hasBundledWebgui(): Boolean =
+        javaClass.classLoader.getResource("webgui-app/index.html") != null
+
     /**
      * Extract bundled webgui-app resources from the JAR/classpath to a temp directory.
      * Uses webgui-app/file-list.txt (generated at build time) to enumerate files.
+     *
+     * The version is part of the directory name and a marker file records the extracted
+     * listing, so reopening the tool window reuses the files instead of deleting and
+     * copying them again. Old servers/browsers may still be serving the same directory,
+     * which is why the directory is never deleted when the marker is valid.
      */
     private fun extractWebguiResources(): String {
-        val dest = File(System.getProperty("java.io.tmpdir"), "opencode-webgui")
-        runCatching {
-            val deleted = dest.deleteRecursively()
-            if (!deleted && dest.exists()) {
-                logger.warn("Could not fully delete webgui temp directory ${dest.absolutePath}, continuing")
-            }
-        }.onFailure {
-            logger.warn("Failed to delete webgui temp directory ${dest.absolutePath}, continuing", it)
-        }
+        return synchronized(webguiExtractLock) {
+            val version = pluginVersion().replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val dest = File(System.getProperty("java.io.tmpdir"), "opencode-webgui-$version")
+            val marker = File(dest, ".extracted")
 
-        runCatching {
+            val listing = javaClass.classLoader.getResourceAsStream("webgui-app/file-list.txt")
+                ?.bufferedReader()
+                ?.useLines { lines ->
+                    lines
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .map { it.removePrefix("./").trimStart('/').replace('\\', '/') }
+                        .toList()
+                }
+                ?: throw RuntimeException("webgui-app/file-list.txt not found in classpath")
+            if (listing.isEmpty()) {
+                throw RuntimeException("webgui-app/file-list.txt is empty")
+            }
+
+            val expectedMarker = listing.joinToString("\n")
+            val alreadyExtracted =
+                marker.isFile &&
+                    marker.readText() == expectedMarker &&
+                    listing.all { File(dest, it).isFile }
+            if (alreadyExtracted) {
+                return@synchronized dest.absolutePath
+            }
+
+            runCatching {
+                val deleted = dest.deleteRecursively()
+                if (!deleted && dest.exists()) {
+                    logger.warn("Could not fully delete webgui temp directory ${dest.absolutePath}, continuing")
+                }
+            }.onFailure {
+                logger.warn("Failed to delete webgui temp directory ${dest.absolutePath}, continuing", it)
+            }
+
             val created = dest.mkdirs()
             if (!created && !dest.exists()) {
-                logger.warn("Could not create webgui temp directory ${dest.absolutePath}, continuing")
+                throw RuntimeException("Could not create webgui temp directory ${dest.absolutePath}")
             }
-        }.onFailure {
-            logger.warn("Failed to create webgui temp directory ${dest.absolutePath}, continuing", it)
-        }
 
-        val listing = javaClass.classLoader.getResourceAsStream("webgui-app/file-list.txt")
-            ?.bufferedReader()
-            ?.useLines { lines ->
-                lines
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .map { it.removePrefix("./").trimStart('/').replace('\\', '/') }
-                    .toList()
-            }
-            ?: throw RuntimeException("webgui-app/file-list.txt not found in classpath")
-
-        var copied = 0
-        for (rel in listing) {
-            val input = javaClass.classLoader.getResourceAsStream("webgui-app/$rel")
-            if (input == null) {
-                logger.warn("Missing bundled webgui resource webgui-app/$rel, skipping")
-                continue
-            }
-            val target = File(dest, rel)
-            runCatching {
-                val parent = target.parentFile
-                val parentCreated = parent.mkdirs()
-                if (!parentCreated && !parent.exists()) {
-                    logger.warn("Could not create parent directory ${parent.absolutePath} for $rel, continuing")
+            var copied = 0
+            for (rel in listing) {
+                val input = javaClass.classLoader.getResourceAsStream("webgui-app/$rel")
+                if (input == null) {
+                    logger.warn("Missing bundled webgui resource webgui-app/$rel, skipping")
+                    continue
                 }
-                input.use { src -> target.outputStream().use { out -> src.copyTo(out) } }
-                copied++
-            }.onFailure {
-                logger.warn("Failed to extract webgui resource $rel to ${target.absolutePath}, continuing", it)
+                val target = File(dest, rel)
+                runCatching {
+                    val parent = target.parentFile
+                    val parentCreated = parent.mkdirs()
+                    if (!parentCreated && !parent.exists()) {
+                        logger.warn("Could not create parent directory ${parent.absolutePath} for $rel, continuing")
+                    }
+                    input.use { src -> target.outputStream().use { out -> src.copyTo(out) } }
+                    copied++
+                }.onFailure {
+                    logger.warn("Failed to extract webgui resource $rel to ${target.absolutePath}, continuing", it)
+                }
             }
-        }
 
-        logger.info("Extracted $copied/${listing.size} webgui files to ${dest.absolutePath}")
-        return dest.absolutePath
+            logger.info("Extracted $copied/${listing.size} webgui files to ${dest.absolutePath}")
+            if (copied == listing.size) {
+                marker.writeText(expectedMarker)
+            } else {
+                throw RuntimeException("Failed to extract all bundled webgui files ($copied/${listing.size})")
+            }
+            dest.absolutePath
+        }
     }
 
     /**
@@ -452,6 +539,9 @@ class ChatToolWindowFactory : ToolWindowFactory, DumbAware {
     }
 
     private companion object {
+        /** Serializes extraction when several projects open the tool window at the same time. */
+        val webguiExtractLock = Any()
+
         /** opencode v2 prints `server listening on http://host:port` (v1 prefixed it with `opencode `). */
         val SERVER_URL_REGEX = Regex("(?:opencode\\s+)?server listening on (https?://\\S+)", RegexOption.IGNORE_CASE)
 

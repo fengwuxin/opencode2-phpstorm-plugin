@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { sdk } from "../lib/api/sdkClient"
 import { useMessages } from "../state/MessagesContext"
 import { useSession } from "../state/SessionContext"
+import { computeAverageSpeed, computeTurnSpeedStats } from "../utils/tokenSpeed"
 import { isAssistantMessage, type Message } from "../types/messages"
 
 interface UsageBreakdown {
@@ -19,6 +20,8 @@ export interface SessionUsage {
   contextLimit: number
   percentage: number
   breakdown: UsageBreakdown
+  latestTurnSpeed?: number
+  averageSpeed?: number
 }
 
 function sumUsage(
@@ -80,7 +83,15 @@ export function useSessionUsage(targetSessionID?: string): SessionUsage {
   const { currentSession, selectedProviderId, selectedModelId } = useSession()
   const sessionID = targetSessionID || currentSession?.id || ""
 
-  const { tokens, cost, contextUsed, breakdown } = useMemo(() => sumUsage(messages, sessionID), [messages, sessionID])
+  const { tokens, cost, contextUsed, breakdown, latestTurnSpeed, averageSpeed } = useMemo(() => {
+    const summary = sumUsage(messages, sessionID)
+    const sessionMessages = messages.filter((m) => m.info.sessionID === sessionID)
+    return {
+      ...summary,
+      latestTurnSpeed: computeTurnSpeedStats(sessionMessages).at(-1)?.speed,
+      averageSpeed: computeAverageSpeed(sessionMessages),
+    }
+  }, [messages, sessionID])
 
   const [contextLimit, setContextLimit] = useState(0)
 
@@ -118,5 +129,7 @@ export function useSessionUsage(targetSessionID?: string): SessionUsage {
     contextLimit,
     percentage,
     breakdown,
+    latestTurnSpeed,
+    averageSpeed,
   }
 }

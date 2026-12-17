@@ -146,8 +146,9 @@ object BackendLauncher {
         }
         candidates.firstOrNull { File(it).isFile }?.let { return it }
 
-        // Fall back to the IDE process PATH (works when PhpStorm was started from a shell)
-        PathEnvironmentVariableUtil.findInPath(name)?.let { return it.absolutePath }
+        // Fall back to the IDE process PATH (works when PhpStorm was started from a shell).
+        // findExecutableInPathOnAnyOS is the non-deprecated variant of findInPath.
+        PathEnvironmentVariableUtil.findExecutableInPathOnAnyOS(name)?.let { return it.absolutePath }
 
         // Last resort: let the terminal shell resolve it, it has the user's own PATH
         return name
@@ -161,10 +162,15 @@ object BackendLauncher {
         val alarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, project)
         val maxAttempts = 100 // 10 seconds with 100ms intervals
         var attempts = 0
+        var showRequested = false
 
         val isVisible = ToolWindowManager.getInstance(project).getToolWindow("Terminal")?.isVisible ?: false
 
         fun checkAvailability() {
+            if (project.isDisposed) {
+                callback(false, false)
+                return
+            }
             try {
                 val terminalManager = TerminalToolWindowManager.getInstance(project)
                 val terminalWindow: ToolWindow? = terminalManager.toolWindow
@@ -174,7 +180,12 @@ object BackendLauncher {
                     return
                 }
 
-                ToolWindowManager.getInstance(project).getToolWindow("Terminal")?.show()
+                // Showing the tool window is only needed once to force lazy initialization.
+                // Repeating it every 100ms creates unnecessary UI work on EDT.
+                if (!showRequested) {
+                    showRequested = true
+                    ToolWindowManager.getInstance(project).getToolWindow("Terminal")?.show()
+                }
                 attempts++
                 if (attempts >= maxAttempts) {
                     logger.error("Terminal tool window did not become available within ${maxAttempts * 100}ms")

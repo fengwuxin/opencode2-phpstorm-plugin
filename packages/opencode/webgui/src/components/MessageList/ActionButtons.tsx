@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { IconButton } from "../common"
 import { MessageStats } from "./MessageStats"
 import { ideBridge } from "../../lib/ideBridge"
+import type { TokenSpeedStats } from "../../utils/tokenSpeed"
 
 interface TokenData {
   input: number
@@ -20,11 +21,21 @@ interface ActionButtonsProps {
   revertBusy?: boolean
   tokens?: TokenData
   cost?: number
+  speedStats?: TokenSpeedStats
   isUser?: boolean
   copyText?: string
 }
 
-export function ActionButtons({ onFork, onRevert, revertBusy, tokens, cost, isUser, copyText }: ActionButtonsProps) {
+export function ActionButtons({
+  onFork,
+  onRevert,
+  revertBusy,
+  tokens,
+  cost,
+  speedStats,
+  isUser,
+  copyText,
+}: ActionButtonsProps) {
   const [copied, setCopied] = useState(false)
   const [isVisible, setIsVisible] = useState(false)
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -166,7 +177,9 @@ export function ActionButtons({ onFork, onRevert, revertBusy, tokens, cost, isUs
               }
             />
           )}
-          {hasTokens && tokens && typeof cost === "number" && <MessageStats tokens={tokens} cost={cost} />}
+          {hasTokens && tokens && typeof cost === "number" && (
+            <MessageStats tokens={tokens} cost={cost} speedStats={speedStats} />
+          )}
         </div>
       </div>
     </div>

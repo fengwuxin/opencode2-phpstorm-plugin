@@ -71,7 +71,7 @@ export type V2ContentBlock = V2TextBlock | V2ReasoningBlock | V2ToolBlock
 export type V2AssistantMessage = {
   id: string
   type: "assistant"
-  time: { created: number; streamed?: number; completed?: number }
+  time: { created: number; firstToken?: number; streamed?: number; completed?: number }
   agent?: string
   model?: V2ModelRef
   content?: V2ContentBlock[]

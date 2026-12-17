@@ -1,6 +1,6 @@
 import { t } from "../../lib/i18n"
 import { useState } from "react"
-import { formatK, formatKM, formatCost } from "./utils"
+import { formatK, formatKM, formatCost, formatSpeed } from "./utils"
 
 interface UsageData {
   contextUsed: number
@@ -15,6 +15,8 @@ interface UsageData {
     output: number
     reasoning: number
   }
+  latestTurnSpeed?: number
+  averageSpeed?: number
 }
 
 interface UsageDisplayProps {
@@ -77,6 +79,22 @@ export function UsageDisplay({ usage }: UsageDisplayProps) {
               <span className="text-gray-700 dark:text-gray-300">{t("思考 token")}</span>
               <span className="tabular-nums">{formatK(usage.breakdown.reasoning)}</span>
             </div>
+            {(usage.latestTurnSpeed !== undefined || usage.averageSpeed !== undefined) && (
+              <div className="border-t border-gray-300 dark:border-gray-600 pt-1 mt-1">
+                {usage.latestTurnSpeed !== undefined && (
+                  <div className="flex items-center justify-between py-0.5">
+                    <span className="text-gray-700 dark:text-gray-300">{t("最近一轮速度")}</span>
+                    <span className="tabular-nums">{formatSpeed(usage.latestTurnSpeed)}</span>
+                  </div>
+                )}
+                {usage.averageSpeed !== undefined && (
+                  <div className="flex items-center justify-between py-0.5">
+                    <span className="text-gray-700 dark:text-gray-300">{t("会话平均速度")}</span>
+                    <span className="tabular-nums">{formatSpeed(usage.averageSpeed)}</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

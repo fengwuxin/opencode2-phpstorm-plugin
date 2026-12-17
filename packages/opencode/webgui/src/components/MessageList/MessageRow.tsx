@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { t } from "../../lib/i18n"
 import type { Message } from "../../state/MessagesContext"
 import { isAssistantMessage, type AssistantMessage } from "../../types/messages"
 import { MessagePart } from "./MessagePart"
@@ -6,6 +7,8 @@ import { SessionErrorPart } from "./SessionErrorPart"
 import { ActionButtons } from "./ActionButtons"
 import { getPartStart, getPartEnd } from "./utils"
 import { cn } from "../../utils/classNames"
+import { formatSpeed, formatSeconds } from "../../utils/formatting"
+import { computeMessageSpeed, type TurnSpeedStats } from "../../utils/tokenSpeed"
 
 interface MessageRowProps {
   message: Message
@@ -14,9 +17,18 @@ interface MessageRowProps {
   revertBusy: boolean
   sessionID?: string
   isLast?: boolean
+  turnStats?: TurnSpeedStats
 }
 
-export function MessageRow({ message, onFork, onRevert, revertBusy, sessionID, isLast }: MessageRowProps) {
+export function MessageRow({
+  message,
+  onFork,
+  onRevert,
+  revertBusy,
+  sessionID,
+  isLast,
+  turnStats,
+}: MessageRowProps) {
   const [isHovered, setIsHovered] = useState(false)
   const isUser = message.info.role === "user"
   const isAssistant = isAssistantMessage(message.info)
@@ -37,6 +49,16 @@ export function MessageRow({ message, onFork, onRevert, revertBusy, sessionID, i
   const assistantInfo = isAssistant ? (message.info as AssistantMessage) : null
   const tokens = assistantInfo?.tokens
   const cost = assistantInfo?.cost
+  const speedStats = assistantInfo ? computeMessageSpeed(assistantInfo) : undefined
+  const turnSpeedTitle =
+    turnStats?.speed !== undefined
+      ? [
+          turnStats.ttftMs !== undefined ? `${t("首字延迟")} ${formatSeconds(turnStats.ttftMs)}` : null,
+          turnStats.generationMs !== undefined ? `${t("生成耗时")} ${formatSeconds(turnStats.generationMs)}` : null,
+        ]
+          .filter((item): item is string => Boolean(item))
+          .join(" · ")
+      : undefined
 
   const hasTokens =
     tokens &&
@@ -64,10 +86,8 @@ export function MessageRow({ message, onFork, onRevert, revertBusy, sessionID, i
       const start = getPartStart(part)
       const end = getPartEnd(part)
 
-      if (typeof start === "number") {
-        if (typeof end === "number" && end >= start) {
-          durationMs = end - start
-        }
+      if (typeof start === "number" && typeof end === "number" && start > 0 && end >= start) {
+        durationMs = end - start
       }
     }
 
@@ -89,6 +109,7 @@ export function MessageRow({ message, onFork, onRevert, revertBusy, sessionID, i
           revertBusy={revertBusy}
           tokens={tokens}
           cost={cost}
+          speedStats={speedStats}
           isUser={isUser}
           copyText={copyText}
         />
@@ -138,6 +159,28 @@ export function MessageRow({ message, onFork, onRevert, revertBusy, sessionID, i
                 <path d="M9 5l7 7-7 7" />
               </svg>
             </span>
+          </div>
+        )}
+
+        {/* Turn token speed, shown on the last assistant message of each turn */}
+        {!isUser && turnStats?.speed !== undefined && (
+          <div
+            className="inline-flex items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400 select-none"
+            title={turnSpeedTitle}
+            data-tip={turnSpeedTitle}
+          >
+            <svg
+              className="w-3 h-3"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+            </svg>
+            <span className="tabular-nums">{formatSpeed(turnStats.speed)}</span>
           </div>
         )}
       </div>

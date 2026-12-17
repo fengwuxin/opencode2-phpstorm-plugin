@@ -3,6 +3,8 @@ import {
   formatK,
   formatKM,
   formatCost,
+  formatSpeed,
+  formatSeconds,
   formatTimestamp,
   formatFileSize,
   formatDate,
@@ -62,6 +64,25 @@ describe("formatTimestamp", () => {
     const timestamp = new Date("2023-12-31T23:59:00").getTime()
     const result = formatTimestamp(timestamp)
     expect(result).toMatch(/2023-12-31 23:59/)
+  })
+})
+
+describe("formatSpeed", () => {
+  it("formats tokens per second with one decimal", () => {
+    expect(formatSpeed(42.34)).toBe("42.3 tok/s")
+    expect(formatSpeed(0)).toBe("0.0 tok/s")
+  })
+})
+
+describe("formatSeconds", () => {
+  it("formats sub-second durations in milliseconds", () => {
+    expect(formatSeconds(250)).toBe("250ms")
+    expect(formatSeconds(0)).toBe("0ms")
+  })
+
+  it("formats durations in seconds with one decimal", () => {
+    expect(formatSeconds(1200)).toBe("1.2s")
+    expect(formatSeconds(8400)).toBe("8.4s")
   })
 })
 

@@ -39,6 +39,25 @@ export function formatCost(n: number): string {
 }
 
 /**
+ * Format a generation speed in tokens per second.
+ * @example formatSpeed(42.34) // => "42.3 tok/s"
+ */
+export function formatSpeed(tokensPerSecond: number): string {
+  return `${tokensPerSecond.toFixed(1)} tok/s`
+}
+
+/**
+ * Format a short latency/duration, keeping one decimal once it reaches seconds.
+ * @example formatSeconds(1200) // => "1.2s"
+ * @example formatSeconds(250) // => "250ms"
+ */
+export function formatSeconds(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms"
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+/**
  * Format a timestamp as YYYY-MM-DD HH:MM
  * @example formatTimestamp(1234567890000) // => "2009-02-13 23:31"
  */

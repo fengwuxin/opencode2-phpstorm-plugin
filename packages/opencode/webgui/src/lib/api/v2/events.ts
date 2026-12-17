@@ -16,6 +16,12 @@ import type { V2Event, V2FormField, V2ToolBlock } from "./types"
 
 type Emit = (event: ServerEvent) => void
 
+type MessageTiming = { created: number; firstToken?: number; streamed?: number; completed?: number }
+
+function eventTimestamp(event: V2Event): number {
+  return typeof event.created === "number" && Number.isFinite(event.created) ? event.created : Date.now()
+}
+
 type ToolAccumulator = {
   messageID: string
   sessionID: string
@@ -52,9 +58,12 @@ function safeParseJSON(value: unknown): unknown {
 export class V2EventStream {
   private controller: AbortController | null = null
   private running = false
-  private messageTimes = new Map<string, { created: number; completed?: number }>()
+  private messageTimes = new Map<string, MessageTiming>()
   private tools = new Map<string, ToolAccumulator>()
-  private textParts = new Map<string, { sessionID: string; messageID: string; type: "text" | "reasoning"; text: string }>()
+  private textParts = new Map<
+    string,
+    { sessionID: string; messageID: string; type: "text" | "reasoning"; text: string; start: number }
+  >()
   private readonly emit: Emit
 
   constructor(emit: Emit) {
@@ -206,7 +215,11 @@ export class V2EventStream {
       case "session.step.started": {
         const messageID = String(data.assistantMessageID ?? "")
         if (!sessionID || !messageID) return
-        const started = Number(data.started ?? Date.now())
+        const rawStarted = data.started
+        const started =
+          typeof rawStarted === "number" && Number.isFinite(rawStarted) && rawStarted > 0
+            ? rawStarted
+            : eventTimestamp(event)
         this.messageTimes.set(messageID, { created: started })
         const model = data.model as { id?: string; providerID?: string } | undefined
         this.emit({
@@ -229,11 +242,27 @@ export class V2EventStream {
         return
       }
 
+      case "session.step.first-token": {
+        const messageID = String(data.assistantMessageID ?? "")
+        if (!sessionID || !messageID) return
+        const current = this.messageTimes.get(messageID) ?? { created: eventTimestamp(event) }
+        this.messageTimes.set(messageID, { ...current, firstToken: eventTimestamp(event) })
+        return
+      }
+
+      case "session.step.streamed": {
+        const messageID = String(data.assistantMessageID ?? "")
+        if (!sessionID || !messageID) return
+        const current = this.messageTimes.get(messageID) ?? { created: eventTimestamp(event) }
+        this.messageTimes.set(messageID, { ...current, streamed: eventTimestamp(event) })
+        return
+      }
+
       case "session.step.ended": {
         const messageID = String(data.assistantMessageID ?? "")
         if (!sessionID || !messageID) return
-        const time = this.messageTimes.get(messageID) ?? { created: Date.now() }
-        time.completed = Date.now()
+        const current = this.messageTimes.get(messageID) ?? { created: eventTimestamp(event) }
+        const time: MessageTiming = { ...current, completed: eventTimestamp(event) }
         this.messageTimes.set(messageID, time)
         this.emit({
           type: "message.updated",
@@ -243,7 +272,7 @@ export class V2EventStream {
               id: messageID,
               sessionID,
               role: "assistant",
-              time,
+              time: { ...time },
               cost: data.cost ?? 0,
               tokens: data.tokens,
               path: { cwd: "", root: "" },
@@ -260,12 +289,13 @@ export class V2EventStream {
         if (!sessionID || !messageID) return
         const type = event.type === "session.text.started" ? "text" : "reasoning"
         const id = `${messageID}:${ordinal}`
-        this.textParts.set(id, { sessionID, messageID, type, text: "" })
+        const start = Date.now()
+        this.textParts.set(id, { sessionID, messageID, type, text: "", start })
         this.emit({
           type: "message.part.updated",
           properties: {
             sessionID,
-            part: { id, messageID, sessionID, type, text: "" },
+            part: { id, messageID, sessionID, type, text: "", time: { start } },
           },
         } as ServerEvent)
         return
@@ -279,7 +309,7 @@ export class V2EventStream {
         if (!sessionID || !messageID || !delta) return
         const type = event.type === "session.text.delta" ? "text" : "reasoning"
         const id = `${messageID}:${ordinal}`
-        const current = this.textParts.get(id) ?? { sessionID, messageID, type, text: "" }
+        const current = this.textParts.get(id) ?? { sessionID, messageID, type, text: "", start: Date.now() }
         current.text += delta
         this.textParts.set(id, current)
         // Only the delta event is emitted here: `message.part.updated` with a delta
@@ -300,12 +330,14 @@ export class V2EventStream {
         const id = `${messageID}:${ordinal}`
         const current = this.textParts.get(id)
         const text = typeof data.text === "string" && data.text.length > 0 ? data.text : (current?.text ?? "")
-        this.textParts.set(id, { sessionID, messageID, type, text })
+        const end = Date.now()
+        const start = current?.start ?? end
+        this.textParts.set(id, { sessionID, messageID, type, text, start })
         this.emit({
           type: "message.part.updated",
           properties: {
             sessionID,
-            part: { id, messageID, sessionID, type, text, time: { start: 0, end: Date.now() } },
+            part: { id, messageID, sessionID, type, text, time: { start, end } },
           },
         } as ServerEvent)
         return

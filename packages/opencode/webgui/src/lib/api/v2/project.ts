@@ -147,6 +147,8 @@ function projectAssistant(message: V2AssistantMessage, sessionID: string): Legac
     role: "assistant",
     time: {
       created: message.time?.created ?? 0,
+      firstToken: message.time?.firstToken,
+      streamed: message.time?.streamed,
       completed: message.time?.completed,
     },
     agent: message.agent,
@@ -226,6 +228,7 @@ function projectShell(message: V2ShellMessage, sessionID: string): LegacyMessage
     role: "assistant",
     time: { created: message.time?.created ?? 0, completed: message.time?.completed },
     cost: 0,
+    syntheticShell: true,
     path: { cwd: "", root: "" },
   }
 

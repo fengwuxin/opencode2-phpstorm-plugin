@@ -1,7 +1,8 @@
 import { t } from "../../lib/i18n"
 import { useState, useRef, useEffect, useLayoutEffect } from "react"
-import { formatK, formatCost } from "../../utils/formatting"
+import { formatK, formatCost, formatSpeed, formatSeconds } from "../../utils/formatting"
 import { cn } from "../../utils/classNames"
+import type { TokenSpeedStats } from "../../utils/tokenSpeed"
 
 interface TokenData {
   input: number
@@ -16,9 +17,10 @@ interface TokenData {
 interface MessageStatsProps {
   tokens: TokenData
   cost: number
+  speedStats?: TokenSpeedStats
 }
 
-export function MessageStats({ tokens, cost }: MessageStatsProps) {
+export function MessageStats({ tokens, cost, speedStats }: MessageStatsProps) {
   const [showDetails, setShowDetails] = useState(false)
   const [position, setPosition] = useState<"above" | "below">("below")
   const popoverRef = useRef<HTMLDivElement>(null)
@@ -29,7 +31,7 @@ export function MessageStats({ tokens, cost }: MessageStatsProps) {
 
     const buttonRect = buttonRef.current.getBoundingClientRect()
     const spaceAbove = buttonRect.top
-    const popoverHeight = 220
+    const popoverHeight = 280
 
     if (spaceAbove < popoverHeight) {
       setPosition("below")
@@ -113,6 +115,24 @@ export function MessageStats({ tokens, cost }: MessageStatsProps) {
               <span className="text-gray-700 dark:text-gray-300">{t("思考")}</span>
               <span className="tabular-nums">{formatK(tokens.reasoning)}</span>
             </div>
+            {speedStats?.speed !== undefined && (
+              <div className="flex items-center justify-between py-0.5 border-t border-gray-300 dark:border-gray-600 pt-1 mt-1">
+                <span className="text-gray-700 dark:text-gray-300">{t("输出速度")}</span>
+                <span className="tabular-nums">{formatSpeed(speedStats.speed)}</span>
+              </div>
+            )}
+            {speedStats?.ttftMs !== undefined && (
+              <div className="flex items-center justify-between py-0.5">
+                <span className="text-gray-700 dark:text-gray-300">{t("首字延迟")}</span>
+                <span className="tabular-nums">{formatSeconds(speedStats.ttftMs)}</span>
+              </div>
+            )}
+            {speedStats?.generationMs !== undefined && (
+              <div className="flex items-center justify-between py-0.5">
+                <span className="text-gray-700 dark:text-gray-300">{t("生成耗时")}</span>
+                <span className="tabular-nums">{formatSeconds(speedStats.generationMs)}</span>
+              </div>
+            )}
             <div className="flex items-center justify-between py-0.5 border-t border-gray-300 dark:border-gray-600 pt-1 mt-1">
               <span className="text-gray-700 dark:text-gray-300">{t("费用")}</span>
               <span className="tabular-nums">{formatCost(cost)}</span>
