@@ -116,6 +116,41 @@ describe("V2EventStream step timing", () => {
       completed: 1600,
     })
   })
+
+  it("keeps the model and agent on the ended message", () => {
+    const { events, handleEvent } = createStream()
+
+    handleEvent({
+      id: "e1",
+      type: "session.step.started",
+      created: 1000,
+      data: {
+        sessionID: "session-1",
+        assistantMessageID: "message-1",
+        agent: "build",
+        model: { id: "model-1", providerID: "provider-1" },
+        started: 1000,
+      },
+    })
+    handleEvent({
+      id: "e2",
+      type: "session.step.ended",
+      created: 2000,
+      data: {
+        sessionID: "session-1",
+        assistantMessageID: "message-1",
+        cost: 0,
+        tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })
+
+    const ended = events.at(-1) as Extract<ServerEvent, { type: "message.updated" }>
+    expect(ended.properties.info).toMatchObject({
+      agent: "build",
+      modelID: "model-1",
+      providerID: "provider-1",
+    })
+  })
 })
 
 describe("projectMessage assistant timing", () => {

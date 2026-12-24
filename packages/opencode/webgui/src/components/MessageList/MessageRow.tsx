@@ -8,6 +8,7 @@ import { ActionButtons } from "./ActionButtons"
 import { getPartStart, getPartEnd } from "./utils"
 import { cn } from "../../utils/classNames"
 import { formatSpeed, formatSeconds } from "../../utils/formatting"
+import { resolveMessageCost } from "../../utils/modelCost"
 import { computeMessageSpeed, type TurnSpeedStats } from "../../utils/tokenSpeed"
 
 interface MessageRowProps {
@@ -18,7 +19,10 @@ interface MessageRowProps {
   sessionID?: string
   isLast?: boolean
   turnStats?: TurnSpeedStats
+  pricing?: ReadonlyMap<string, unknown>
 }
+
+const EMPTY_PRICING: ReadonlyMap<string, unknown> = new Map()
 
 export function MessageRow({
   message,
@@ -28,6 +32,7 @@ export function MessageRow({
   sessionID,
   isLast,
   turnStats,
+  pricing = EMPTY_PRICING,
 }: MessageRowProps) {
   const [isHovered, setIsHovered] = useState(false)
   const isUser = message.info.role === "user"
@@ -48,7 +53,7 @@ export function MessageRow({
 
   const assistantInfo = isAssistant ? (message.info as AssistantMessage) : null
   const tokens = assistantInfo?.tokens
-  const cost = assistantInfo?.cost
+  const cost = assistantInfo ? resolveMessageCost(assistantInfo, pricing) : undefined
   const speedStats = assistantInfo ? computeMessageSpeed(assistantInfo) : undefined
   const turnSpeedTitle =
     turnStats?.speed !== undefined

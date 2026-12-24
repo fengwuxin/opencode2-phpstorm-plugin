@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react"
-import { sdk } from "../lib/api/sdkClient"
+import { useMemo } from "react"
 import { useMessages } from "../state/MessagesContext"
 import { useSession } from "../state/SessionContext"
+import { findContextLimit, useModelCatalog } from "./useModelCatalog"
 import { computeAverageSpeed, computeTurnSpeedStats } from "../utils/tokenSpeed"
+import { modelKey, resolveMessageCost } from "../utils/modelCost"
 import { isAssistantMessage, type Message } from "../types/messages"
 
 interface UsageBreakdown {
@@ -24,9 +25,48 @@ export interface SessionUsage {
   averageSpeed?: number
 }
 
+type ModelRef = { providerId: string; modelId: string }
+
+interface MessageInfoRecord {
+  providerID?: unknown
+  modelID?: unknown
+  time?: { created?: unknown; completed?: unknown }
+  tokens?: {
+    input?: number
+    output?: number
+    reasoning?: number
+    cache?: { read?: number; write?: number }
+  }
+  cost?: unknown
+  [key: string]: unknown
+}
+
+function createdTime(info: MessageInfoRecord): number {
+  const created = info.time?.created
+  return typeof created === "number" && Number.isFinite(created) ? created : 0
+}
+
+/** Latest assistant model used in the session, used as fallback when the selection is stale. */
+function latestSessionModel(messages: Message[], sessionID: string): ModelRef | undefined {
+  const assistants = messages
+    .filter((m) => m.info.sessionID === sessionID && isAssistantMessage(m.info))
+    .map((m) => m.info as unknown as MessageInfoRecord)
+    .sort((a, b) => createdTime(a) - createdTime(b))
+
+  for (let i = assistants.length - 1; i >= 0; i--) {
+    const info = assistants[i]
+    const providerId = typeof info.providerID === "string" ? info.providerID : undefined
+    const modelId = typeof info.modelID === "string" ? info.modelID : undefined
+    if (providerId && modelId) return { providerId, modelId }
+  }
+  return undefined
+}
+
 function sumUsage(
   messages: Message[],
   sessionID: string,
+  pricing: ReadonlyMap<string, unknown>,
+  fallbackKey?: string,
 ): { tokens: number; cost: number; breakdown: UsageBreakdown; contextUsed: number } {
   let cost = 0
   let input = 0
@@ -39,19 +79,14 @@ function sumUsage(
   // Consider only assistant messages from this session
   const assistants = messages
     .filter((m) => m.info.sessionID === sessionID && isAssistantMessage(m.info))
-    .map((m) => m.info as any)
+    .map((m) => m.info as unknown as MessageInfoRecord)
 
   // Sort by time.created if available
-  assistants.sort((a: any, b: any) => {
-    const ta = Number(a?.time?.created ?? 0)
-    const tb = Number(b?.time?.created ?? 0)
-    return ta - tb
-  })
+  assistants.sort((a, b) => createdTime(a) - createdTime(b))
 
   for (const info of assistants) {
     const usage = info.tokens
-    const c = info.cost
-    if (typeof c === "number") cost += c
+    cost += resolveMessageCost(info, pricing, fallbackKey)
     if (!usage || !info.time || !info.time.completed) continue
 
     const uInput = Number(usage.input || 0)
@@ -82,43 +117,37 @@ export function useSessionUsage(targetSessionID?: string): SessionUsage {
   const { messages } = useMessages()
   const { currentSession, selectedProviderId, selectedModelId } = useSession()
   const sessionID = targetSessionID || currentSession?.id || ""
+  const catalog = useModelCatalog()
+
+  const sessionModel = useMemo(() => latestSessionModel(messages, sessionID), [messages, sessionID])
+
+  const selectedModel = useMemo<ModelRef | undefined>(() => {
+    if (selectedProviderId && selectedModelId) {
+      return { providerId: selectedProviderId, modelId: selectedModelId }
+    }
+    const providerId = catalog?.default?.provider
+    const modelId = catalog?.default?.model
+    return providerId && modelId ? { providerId, modelId } : undefined
+  }, [selectedProviderId, selectedModelId, catalog?.default?.provider, catalog?.default?.model])
+
+  const pricing = catalog?.pricing ?? EMPTY_PRICING
+  const fallbackKey =
+    modelKey(sessionModel?.providerId, sessionModel?.modelId) ??
+    modelKey(selectedModel?.providerId, selectedModel?.modelId)
 
   const { tokens, cost, contextUsed, breakdown, latestTurnSpeed, averageSpeed } = useMemo(() => {
-    const summary = sumUsage(messages, sessionID)
+    const summary = sumUsage(messages, sessionID, pricing, fallbackKey)
     const sessionMessages = messages.filter((m) => m.info.sessionID === sessionID)
     return {
       ...summary,
       latestTurnSpeed: computeTurnSpeedStats(sessionMessages).at(-1)?.speed,
       averageSpeed: computeAverageSpeed(sessionMessages),
     }
-  }, [messages, sessionID])
+  }, [messages, sessionID, pricing, fallbackKey])
 
-  const [contextLimit, setContextLimit] = useState(0)
-
-  useEffect(() => {
-    let cancelled = false
-    async function loadLimit() {
-      try {
-        const res = await sdk.config.providers()
-        const providerId = selectedProviderId || res.data?.default?.provider
-        const modelId = selectedModelId || res.data?.default?.model
-        if (!providerId || !modelId) {
-          if (!cancelled) setContextLimit(0)
-          return
-        }
-        const provider = res.data?.providers.find((p) => p.id === providerId)
-        const model = provider?.models?.[modelId]
-        const limit = Number(model?.limit?.context || 0)
-        if (!cancelled) setContextLimit(limit)
-      } catch (_err) {
-        if (!cancelled) setContextLimit(0)
-      }
-    }
-    loadLimit()
-    return () => {
-      cancelled = true
-    }
-  }, [selectedProviderId, selectedModelId])
+  // Prefer the model that produced the session's messages; fall back to the selection
+  // when the session has no recorded model yet (new/virtual session).
+  const contextLimit = findContextLimit(catalog, [sessionModel, selectedModel])
 
   const percentage = contextLimit > 0 ? (contextUsed / contextLimit) * 100 : 0
 
@@ -133,3 +162,5 @@ export function useSessionUsage(targetSessionID?: string): SessionUsage {
     averageSpeed,
   }
 }
+
+const EMPTY_PRICING: ReadonlyMap<string, unknown> = new Map()

@@ -4,6 +4,11 @@
 - Local `main` ref may not exist; use `dev` or `origin/dev` for diffs.
 - Prefer automation: execute requested actions without confirmation unless blocked by missing info or safety/irreversibility.
 
+## Plugin Packaging
+
+- After every code change, rebuild the JetBrains plugin zip (bump the version in `hosts/jetbrains-plugin/build.gradle.kts` using the `YY.M.DD<NN>` rule and add a `changelog.html` entry; build with `./hosts/scripts/build_jetbrains.sh`, using `--local-ide /Applications/PhpStorm.app` and JDK 21 at `~/.jdks/jdk-21.0.12.1+1/Contents/Home`; add `--offline` if Gradle cannot reach the network).
+- Copy the newly built `opencode-plugin-gui-only-<version>.zip` to `~/Downloads/` and report its path in the final reply.
+
 ## Style Guide
 
 ### General Principles

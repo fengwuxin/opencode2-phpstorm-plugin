@@ -11,6 +11,7 @@ import { RevertSummary } from "./RevertSummary"
 import { QuestionPart } from "./Parts/QuestionPart"
 import { useMessageScroll } from "./hooks/useMessageScroll"
 import { useMessageActions } from "./hooks/useMessageActions"
+import { useModelCatalog } from "../../hooks/useModelCatalog"
 import { computeTurnSpeedStats } from "../../utils/tokenSpeed"
 
 interface MessageListProps {
@@ -22,6 +23,7 @@ export function MessageList({ sessionID, onUndoToInput }: MessageListProps) {
   const { getMessagesBySession, messages, getQuestionsBySession } = useMessages()
   const { isIdle, isReasoning, currentSession, isSessionRunning } = useSession()
   const isRunning = isSessionRunning(currentSession?.id ?? "")
+  const catalog = useModelCatalog()
 
   // Get pending questions for current session
   const pendingQuestions = sessionID ? getQuestionsBySession(sessionID) : []
@@ -114,6 +116,7 @@ export function MessageList({ sessionID, onUndoToInput }: MessageListProps) {
           sessionID={sessionID || undefined}
           isLast={message.info.id === lastMessageID}
           turnStats={turnSpeedByMessageID.get(message.info.id)}
+          pricing={catalog?.pricing}
         />,
       )
     }
@@ -144,6 +147,7 @@ export function MessageList({ sessionID, onUndoToInput }: MessageListProps) {
           sessionID={sessionID || undefined}
           isLast={message.info.id === lastMessageID}
           turnStats={turnSpeedByMessageID.get(message.info.id)}
+          pricing={catalog?.pricing}
         />,
       )
     }

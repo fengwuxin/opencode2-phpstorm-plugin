@@ -59,6 +59,7 @@ export class V2EventStream {
   private controller: AbortController | null = null
   private running = false
   private messageTimes = new Map<string, MessageTiming>()
+  private messageModels = new Map<string, { modelID?: string; providerID?: string; agent?: string }>()
   private tools = new Map<string, ToolAccumulator>()
   private textParts = new Map<
     string,
@@ -222,6 +223,8 @@ export class V2EventStream {
             : eventTimestamp(event)
         this.messageTimes.set(messageID, { created: started })
         const model = data.model as { id?: string; providerID?: string } | undefined
+        const agent = typeof data.agent === "string" ? data.agent : undefined
+        this.messageModels.set(messageID, { modelID: model?.id, providerID: model?.providerID, agent })
         this.emit({
           type: "message.updated",
           properties: {
@@ -231,7 +234,7 @@ export class V2EventStream {
               sessionID,
               role: "assistant",
               time: { created: started },
-              agent: data.agent,
+              agent,
               modelID: model?.id,
               providerID: model?.providerID,
               cost: 0,
@@ -264,6 +267,7 @@ export class V2EventStream {
         const current = this.messageTimes.get(messageID) ?? { created: eventTimestamp(event) }
         const time: MessageTiming = { ...current, completed: eventTimestamp(event) }
         this.messageTimes.set(messageID, time)
+        const model = this.messageModels.get(messageID)
         this.emit({
           type: "message.updated",
           properties: {
@@ -273,6 +277,9 @@ export class V2EventStream {
               sessionID,
               role: "assistant",
               time: { ...time },
+              agent: model?.agent,
+              modelID: model?.modelID,
+              providerID: model?.providerID,
               cost: data.cost ?? 0,
               tokens: data.tokens,
               path: { cwd: "", root: "" },
